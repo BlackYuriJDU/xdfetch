@@ -134,9 +134,9 @@ def _read_xml(data: bytes) -> dict:
 
 
 def _word(w) -> dict:
-    """A word's attributes; with no x and y, its squares from child <cells> (or <cell>), in order."""
+    """A word's attributes; without both x and y, its squares from child <cells> (or <cell>), in order."""
     word = dict(w.attrib)
-    if "x" not in word and "y" not in word:
+    if "x" not in word or "y" not in word:
         squares = [dict(c.attrib) for c in w if _local(c.tag) in ("cells", "cell")]
         if squares:
             word["cells"] = squares
@@ -173,10 +173,10 @@ def _path(wd: dict, box: dict) -> tuple[list[tuple[int, int]], bool]:
     """A word's squares in order, and whether it runs across. A word must be a straight run
     of two or more letter squares, left to right or top to bottom."""
     try:
-        if "x" in wd or "y" in wd:
-            path = [(x, y) for y in span(wd["y"]) for x in span(wd["x"])]
+        if wd.get("cells"):
+            path = [(x, y) for c in wd["cells"] for y in span(c["y"]) for x in span(c["x"])]
         else:
-            path = [(x, y) for c in wd.get("cells") or [] for y in span(c["y"]) for x in span(c["x"])]
+            path = [(x, y) for y in span(wd["y"]) for x in span(wd["x"])]
     except (KeyError, ValueError) as e:
         raise ConvertError(f"word without cells: {wd}") from e
     if not path:
@@ -206,8 +206,9 @@ def build(doc: dict, ctx: Context) -> Puzzle:
     meta    {"title", "creator", "copyright", "description"}: text
     size    {"width", "height"}
     cells   [{"x", "y", "solution", "number", "type", "background-shape", "left-bar", "top-bar"}]
-    words   [{"id", "x", "y"}], x and y a number or a range "3-5"; or, for a word with no x
-            and y, {"id", "cells": [{"x", "y"}]}, its squares in order
+    words   [{"id", "x", "y"}], x and y a number or a range "3-5"; or, for a word without
+            both, {"id", "cells": [{"x", "y"}]}, its squares in order. Only the words a clue
+            uses are checked.
     groups  [(title, [(attributes, html)])]: each clue group's title ("Across", "Down") and
             its clues, attributes {"word", "number"} and the text with inline tags kept
     record  (optional) the feed's own record of the puzzle; its "date" is checked
@@ -291,7 +292,7 @@ def build(doc: dict, ctx: Context) -> Puzzle:
         p.notes = plain(meta["description"])
 
     # clues
-    words = {str(wd.get("id")): _path(wd, box) for wd in doc["words"]}
+    words = {str(wd.get("id")): wd for wd in doc["words"]}
     numbering = number_grid([row.upper() for row in p.grid])
     seen = set()
     for title_, clues in doc["groups"]:
@@ -300,9 +301,10 @@ def build(doc: dict, ctx: Context) -> Puzzle:
             raise ConvertError(f"clue group {title_!r} is neither Across nor Down")
         for attrs, raw in clues:
             number = int(attrs.get("number") or 0)
-            path, across = words.get(str(attrs.get("word")), (None, None))
-            if path is None:
+            wd = words.get(str(attrs.get("word")))
+            if wd is None:
                 raise ConvertError(f"{direction}{number}: no word {attrs.get('word')!r}")
+            path, across = _path(wd, box)
             if across != (direction == "A"):
                 p.needs_review(f"{direction}{number}: its word runs the other way")
             answer = "".join(rebus_cells.get(xy, box[xy]) for xy in path)

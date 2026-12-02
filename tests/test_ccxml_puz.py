@@ -158,15 +158,26 @@ def test_word_squares_as_child_cells():
         ([(2, 1), (3, 1), (3, 2)], "isn't a straight run"),  # turns a corner
         ([(4, 1), (3, 1), (2, 1)], "isn't a straight run"),  # backwards
         ([(2, 1), (4, 1)], "isn't a straight run"),  # skips a square
+        ([(2, 3), (2, 2), (2, 1)], "isn't a straight run"),  # bottom to top
         ([(2, 1)], "has 1 square"),
         ([], "word without cells"),
-        ([(1, 2), (1, 1)], "isn't a straight run"),
     ],
 )
 def test_child_cells_word_that_isnt_a_slot(squares, error):
     raw = _child_cells(CCXML, b'<word id="1" x="2-4" y="1"/>', squares)
     with pytest.raises(convert.ConvertError, match=error):
         ccxml.convert(raw, ctx())
+
+
+def test_child_cells_beside_one_of_x_and_y():
+    raw = CCXML.replace(b'<word id="1" x="2-4" y="1"/>', b'<word id="1" y="1"><cells x="2-4" y="1"/></word>')
+    assert convert.convert(raw, ctx())[1].to_xd() == CCXML_XD
+
+
+@pytest.mark.parametrize("word", [b'<word id="99" x="2" y="1"/>', b'<word id="99" x="1-4" y="1"/>'])
+def test_a_word_no_clue_uses_isnt_checked(word):
+    raw = CCXML.replace(b"<clues ", word + b"<clues ", 1)
+    assert convert.convert(raw, ctx())[1].to_xd() == CCXML_XD
 
 
 def test_word_over_a_block_is_refused():
