@@ -135,6 +135,57 @@ def test_unknown_cell_attributes_and_wrong_way_word():
     assert "D1: its word runs the other way" in p.review
 
 
+def _child_cells(raw: bytes, word: bytes, squares: list[tuple[int, int]]) -> bytes:
+    """`word` (its x/y form) rewritten to list its squares as child <cells>."""
+    wid = word.split(b'"')[1]
+    kids = b"".join(b'<cells x="%d" y="%d"/>' % xy for xy in squares)
+    return raw.replace(word, b'<word id="' + wid + b'">' + kids + b"</word>")
+
+
+def test_word_squares_as_child_cells():
+    """Some .jpz files list a word's squares as child elements instead of x/y ranges."""
+    raw = _child_cells(CCXML, b'<word id="1" x="2-4" y="1"/>', [(2, 1), (3, 1), (4, 1)])
+    raw = _child_cells(raw, b'<word id="2" x="2" y="1-4"/>', [(2, 1), (2, 2), (2, 3), (2, 4)])
+    ranges = b'<word id="3"><cell x="3" y="1-2"/><cell x="3" y="3-4"/></word>'  # <cell>, and ranges in it
+    raw = raw.replace(b'<word id="3" x="3" y="1-4"/>', ranges)
+    assert b'x="2-4" y="1"' not in raw
+    assert convert.convert(raw, ctx())[1].to_xd() == CCXML_XD
+
+
+@pytest.mark.parametrize(
+    ("squares", "error"),
+    [
+        ([(2, 1), (3, 1), (3, 2)], "isn't a straight run"),  # turns a corner
+        ([(4, 1), (3, 1), (2, 1)], "isn't a straight run"),  # backwards
+        ([(2, 1), (4, 1)], "isn't a straight run"),  # skips a square
+        ([(2, 3), (2, 2), (2, 1)], "isn't a straight run"),  # bottom to top
+        ([(2, 1)], "has 1 square"),
+        ([], "word without cells"),
+    ],
+)
+def test_child_cells_word_that_isnt_a_slot(squares, error):
+    raw = _child_cells(CCXML, b'<word id="1" x="2-4" y="1"/>', squares)
+    with pytest.raises(convert.ConvertError, match=error):
+        ccxml.convert(raw, ctx())
+
+
+def test_child_cells_beside_one_of_x_and_y():
+    raw = CCXML.replace(b'<word id="1" x="2-4" y="1"/>', b'<word id="1" y="1"><cells x="2-4" y="1"/></word>')
+    assert convert.convert(raw, ctx())[1].to_xd() == CCXML_XD
+
+
+@pytest.mark.parametrize("word", [b'<word id="99" x="2" y="1"/>', b'<word id="99" x="1-4" y="1"/>'])
+def test_a_word_no_clue_uses_isnt_checked(word):
+    raw = CCXML.replace(b"<clues ", word + b"<clues ", 1)
+    assert convert.convert(raw, ctx())[1].to_xd() == CCXML_XD
+
+
+def test_word_over_a_block_is_refused():
+    raw = CCXML.replace(b'<word id="1" x="2-4" y="1"/>', b'<word id="1" x="1-4" y="1"/>')
+    with pytest.raises(convert.ConvertError, match="over blocks or off the grid"):
+        ccxml.convert(raw, ctx())
+
+
 def test_build_takes_a_document_from_elsewhere():
     """What a plugin reading another rendering of the same document hands to build()."""
     doc = ccxml.read(CCXML)

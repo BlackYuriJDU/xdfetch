@@ -12,7 +12,9 @@ Arkadium's Mini Crossword feed
       </crossword>
     </rectangular-puzzle></crossword-compiler>
 
-Cells are 1-based (x, y). A clue's answer is read from the cells of its `word`. Circled cells
+Cells are 1-based (x, y). A clue's answer is read from the cells of its `word`, given as x/y
+ranges or, in some files, as child elements (`<word id="1"><cells x="2" y="1"/>...</word>`);
+a word that isn't a straight run of letters is refused. Circled cells
 (`background-shape="circle"`) become lowercase letters with `Special: circle`; a cell whose
 solution is longer than one letter is a rebus square. A bar between two letters can't be
 written in xd and is listed as tricky; a bar on the edge of a block or of the grid separates
@@ -124,11 +126,21 @@ def _read_xml(data: bytes) -> dict:
         "meta": meta,
         "size": dict(grid.attrib),
         "cells": [dict(c.attrib) for c in children(grid, "cell")],
-        "words": [dict(w.attrib) for w in children(cw, "word")],
+        "words": [_word(w) for w in children(cw, "word")],
         "groups": groups,
         "record": {},
         "lost": [],
     }
+
+
+def _word(w) -> dict:
+    """A word's attributes; without both x and y, its squares from child <cells> (or <cell>), in order."""
+    word = dict(w.attrib)
+    if "x" not in word or "y" not in word:
+        squares = [dict(c.attrib) for c in w if _local(c.tag) in ("cells", "cell")]
+        if squares:
+            word["cells"] = squares
+    return word
 
 
 def read(data: bytes) -> dict:
@@ -157,6 +169,33 @@ def dashes(text: str, dash: str | None, endash: str | None) -> str:
     return text
 
 
+def _path(wd: dict, box: dict) -> tuple[list[tuple[int, int]], bool]:
+    """A word's squares in order, and whether it runs across. A word must be a straight run
+    of two or more letter squares, left to right or top to bottom."""
+    try:
+        if wd.get("cells"):
+            path = [(x, y) for c in wd["cells"] for y in span(c["y"]) for x in span(c["x"])]
+        else:
+            path = [(x, y) for y in span(wd["y"]) for x in span(wd["x"])]
+    except (KeyError, ValueError) as e:
+        raise ConvertError(f"word without cells: {wd}") from e
+    if not path:
+        raise ConvertError(f"word without cells: {wd}")
+    if len(path) < 2:
+        raise ConvertError(f"word {wd.get('id')!r} has 1 square: {path}")
+    (x0, y0), n = path[0], len(path)
+    if path == [(x0 + i, y0) for i in range(n)]:
+        across = True
+    elif path == [(x0, y0 + i) for i in range(n)]:
+        across = False
+    else:
+        raise ConvertError(f"word {wd.get('id')!r} isn't a straight run of squares: {path}")
+    off = [xy for xy in path if box.get(xy, BLOCK) == BLOCK]
+    if off:
+        raise ConvertError(f"word {wd.get('id')!r} runs over blocks or off the grid at {off}")
+    return path, across
+
+
 def convert(data: bytes, ctx: Context) -> Puzzle:
     return build(read(data), ctx)
 
@@ -167,7 +206,9 @@ def build(doc: dict, ctx: Context) -> Puzzle:
     meta    {"title", "creator", "copyright", "description"}: text
     size    {"width", "height"}
     cells   [{"x", "y", "solution", "number", "type", "background-shape", "left-bar", "top-bar"}]
-    words   [{"id", "x", "y"}], x and y a number or a range "3-5"
+    words   [{"id", "x", "y"}], x and y a number or a range "3-5"; or, for a word without
+            both, {"id", "cells": [{"x", "y"}]}, its squares in order. Only the words a clue
+            uses are checked.
     groups  [(title, [(attributes, html)])]: each clue group's title ("Across", "Down") and
             its clues, attributes {"word", "number"} and the text with inline tags kept
     record  (optional) the feed's own record of the puzzle; its "date" is checked
@@ -251,13 +292,7 @@ def build(doc: dict, ctx: Context) -> Puzzle:
         p.notes = plain(meta["description"])
 
     # clues
-    words = {}
-    for wd in doc["words"]:
-        try:
-            xs, ys = span(wd["x"]), span(wd["y"])
-        except (KeyError, ValueError) as e:
-            raise ConvertError(f"word without cells: {wd}") from e
-        words[str(wd.get("id"))] = ([(x, y) for y in ys for x in xs], len(xs) > 1)
+    words = {str(wd.get("id")): wd for wd in doc["words"]}
     numbering = number_grid([row.upper() for row in p.grid])
     seen = set()
     for title_, clues in doc["groups"]:
@@ -266,9 +301,10 @@ def build(doc: dict, ctx: Context) -> Puzzle:
             raise ConvertError(f"clue group {title_!r} is neither Across nor Down")
         for attrs, raw in clues:
             number = int(attrs.get("number") or 0)
-            path, across = words.get(str(attrs.get("word")), (None, None))
-            if path is None:
+            wd = words.get(str(attrs.get("word")))
+            if wd is None:
                 raise ConvertError(f"{direction}{number}: no word {attrs.get('word')!r}")
+            path, across = _path(wd, box)
             if across != (direction == "A"):
                 p.needs_review(f"{direction}{number}: its word runs the other way")
             answer = "".join(rebus_cells.get(xy, box[xy]) for xy in path)
